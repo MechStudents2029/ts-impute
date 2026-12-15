@@ -184,6 +184,8 @@ RMSE
   smooth C² curve through noisy data near the gap edges swings far outside
   the data range when it has to bridge 72 unconstrained steps. It is only
   competitive at L=1 (best PM2.5 RMSE, 14.44 vs 14.67).
+  The mechanism, with measured overshoot and negative-concentration counts,
+  is worked out in [docs/spline-overshoot.md](docs/spline-overshoot.md).
 - **Seasonality matters once a gap spans a cycle.** Temperature has a strong
   daily cycle, so repeating yesterday wins at 24 h and 72 h. PM2.5 is driven
   by multi-day pollution episodes rather than the clock, so the same trick is
