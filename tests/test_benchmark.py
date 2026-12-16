@@ -21,3 +21,13 @@ def test_markdown_bolds_best():
     ]
     md = to_markdown(rows, "mae")
     assert "| a | **1.00** |" in md and "| b | 2.00 |" in md
+
+
+def test_methods_for_drops_log_models_on_negative_series():
+    from ts_impute.benchmark import ALL_METHODS, methods_for
+
+    neg = methods_for(np.array([-1.0, 0.0, 2.0]))
+    pos = methods_for(np.array([0.0, 1.0, np.nan, 2.0]))  # zero is fine (log1p)
+    assert "kalman_local_level_log" not in neg
+    assert "kalman_local_level_log" in pos
+    assert set(pos) == set(ALL_METHODS)

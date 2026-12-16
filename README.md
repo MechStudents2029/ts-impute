@@ -18,13 +18,14 @@ grow. It implements imputers from scratch, from classical baselines to
 state-space smoothing and a small learned model, and scores all of them with
 the same gap-masking protocol on real sensor data.
 
-## Status (Day 1 of 4)
+## Status (Day 2 of 4)
 
 - [x] Baselines: mean, forward fill, seasonal naive (24 h), linear
       interpolation, natural cubic spline (from scratch, tridiagonal solve)
 - [x] Gap-masking benchmark harness, MAE/RMSE by gap length
 - [x] Real public dataset with downloader + checksum
-- [ ] Day 2: Kalman smoothing (local-level / local-linear-trend + RTS smoother)
+- [x] Day 2: Kalman filter + RTS smoother (local level, local linear trend,
+      level + 24 h seasonal), noise variances by maximum likelihood
 - [ ] Day 3: small learned imputer (NumPy / PyTorch CPU)
 - [ ] Day 4: interactive browser demo
 
@@ -44,6 +45,10 @@ from ts_impute import linear_interpolation, spline_interpolation
 
 x = np.array([1.0, np.nan, np.nan, 4.0, 5.0])
 linear_interpolation(x)   # array([1., 2., 3., 4., 5.])
+
+from ts_impute import kalman_seasonal, kalman_smooth
+kalman_seasonal(hourly)  # any hourly 1-D array with NaNs: level + 24 h cycle
+mean, std = kalman_smooth(x, "local_level")  # smoothed fill and its std
 ```
 
 Every imputer takes a 1-D float array with `NaN` for missing values and
@@ -108,6 +113,91 @@ substitution, no pivoting) solves it stably in $O(n)$
 (`ts_impute.spline.solve_tridiagonal`). The implementation is checked
 against `scipy.interpolate.CubicSpline(bc_type="natural")` in the tests.
 
+### State-space smoothing (Day 2)
+
+All three models are linear-Gaussian state-space models with a scalar
+observation, written from scratch in `ts_impute/kalman.py`:
+
+$$y_t = Z a_t + \varepsilon_t,\quad \varepsilon_t \sim \mathcal N(0, H), \qquad
+a_{t+1} = T a_t + \eta_t,\quad \eta_t \sim \mathcal N(0, Q),$$
+
+with $a_0 \sim \mathcal N(a_0, P_0)$.
+
+| model | state $a_t$ | $T$ | $Z$ | fitted variances |
+|---|---|---|---|---|
+| local level | level $\mu_t$ | $1$ | $1$ | $q_\mu, H$ |
+| local linear trend | $(\mu_t, \nu_t)$ level, slope | $\begin{pmatrix}1&1\\0&1\end{pmatrix}$ | $(1, 0)$ | $q_\mu, q_\nu, H$ |
+| level + 24 h seasonal | $\mu_t$ and 3 cycles $(\gamma_j, \gamma_j^*)$ | $1 \oplus R(\lambda_1) \oplus R(\lambda_2) \oplus R(\lambda_3)$ | $(1, 1, 0, 1, 0, 1, 0)$ | $q_\mu, q_\gamma, H$ |
+
+where $R(\lambda) = \begin{pmatrix}\cos\lambda & \sin\lambda\\ -\sin\lambda & \cos\lambda\end{pmatrix}$
+and $\lambda_j = 2\pi j / 24$: a trigonometric seasonal with three harmonics
+of the daily cycle, each allowed to drift with variance $q_\gamma$.
+
+**Kalman filter.** Write $a_{t|t-1}, P_{t|t-1}$ for the mean and covariance
+of $a_t$ given $y_0..y_{t-1}$, and $a_{t|t}, P_{t|t}$ after also seeing $y_t$.
+
+*Predict.* Push the filtered Gaussian through the linear transition:
+
+$$a_{t+1|t} = T a_{t|t}, \qquad P_{t+1|t} = T P_{t|t} T^\top + Q.$$
+
+*Update.* $(a_t, y_t)$ given the past is jointly Gaussian with
+$\operatorname{Cov}(a_t, y_t) = P_{t|t-1} Z^\top$ and
+$\operatorname{Var}(y_t) = F_t = Z P_{t|t-1} Z^\top + H$. Conditioning a
+Gaussian on one coordinate gives
+
+$$v_t = y_t - Z a_{t|t-1}, \quad K_t = P_{t|t-1} Z^\top / F_t,$$
+$$a_{t|t} = a_{t|t-1} + K_t v_t, \qquad P_{t|t} = P_{t|t-1} - K_t F_t K_t^\top.$$
+
+**Missing observation = skip the update.** If $y_t$ is missing, the
+information set at time $t$ is the same as at $t-1$, so
+$a_{t|t} = a_{t|t-1}$ and $P_{t|t} = P_{t|t-1}$. Nothing is imputed inside
+the filter and no fake value is fed back. Over a gap of length $L$ the
+predict step alone runs $L$ times; for the local level the variance grows
+linearly, $P_{t+k|t} = P_{t|t} + k q_\mu$ (tested exactly).
+Equivalently, a missing $y_t$ is an observation with $H = \infty$: then
+$K_t = 0$.
+
+**Rauch-Tung-Striebel smoother.** The filter only uses the past, so inside a
+gap it just extrapolates. The smoother adds the future. Since
+$a_{t+1} = T a_t + \eta_t$, the pair $(a_t, a_{t+1})$ given $y_{0..t}$ is
+Gaussian with cross-covariance $P_{t|t} T^\top$, and $a_t$ is conditionally
+independent of $y_{t+1..n-1}$ given $a_{t+1}$. Conditioning on $a_{t+1}$ and
+then averaging over $p(a_{t+1} \mid \text{all } y)$ gives, backwards from
+$t = n-2$,
+
+$$J_t = P_{t|t} T^\top P_{t+1|t}^{-1},$$
+$$a_{t|n} = a_{t|t} + J_t\,(a_{t+1|n} - a_{t+1|t}), \qquad
+P_{t|n} = P_{t|t} + J_t\,(P_{t+1|n} - P_{t+1|t})\,J_t^\top,$$
+
+starting from $a_{n-1|n} = a_{n-1|n-1}$. Missing steps need no special case
+here: their filtered moments already equal the predicted ones. The fill is
+$\hat x_t = Z a_{t|n}$ and $\sqrt{Z P_{t|n} Z^\top}$ is its standard
+deviation, which is largest in the middle of a gap (`kalman_smooth` returns
+both). $J_t$ is computed with `np.linalg.solve`, never an explicit inverse.
+
+**Likelihood.** By the prediction-error decomposition,
+$p(y_{\text{obs}}) = \prod_{t \in O} p(y_t \mid y_{s<t,\, s \in O})$ and each
+factor is $\mathcal N(v_t; 0, F_t)$, so
+
+$$\log L(\theta) = -\tfrac12 \sum_{t \in O} \Big(\log 2\pi + \log F_t + \frac{v_t^2}{F_t}\Big).$$
+
+The sum runs over observed steps only, so values hidden by the benchmark
+never enter the fit (a test changes the hidden values by +1000 and checks the
+output is bit-identical). The variances
+$\theta = \log(q_\mu, [q_\nu \text{ or } q_\gamma], H)$ are fitted by
+maximising $\log L$ with a from-scratch Nelder-Mead simplex on the
+standardised series. The initial state uses a large prior variance
+($P_0 = 10^4 I$ on the standardised scale, an approximate diffuse prior) and
+the first $m$ observed terms are left out of the sum. For speed the fit uses
+the last 8,760 hours (one year) of the masked series; the smoother then runs
+over the whole series.
+
+**Log scale for PM2.5 (`kalman_local_level_log`).** PM2.5 is
+non-negative and right-skewed. This variant fits the local level to
+$\log(1 + x)$ and returns $\exp(\hat m) - 1$, the posterior *median* on the
+original scale rather than the mean. It is only run on series with no
+negative values (so not on temperature).
+
 ## Benchmark protocol
 
 1. Start from the real series, natural gaps included.
@@ -124,11 +214,16 @@ against `scipy.interpolate.CubicSpline(bc_type="natural")` in the tests.
 Reproduce with `python -m ts_impute.benchmark`; it writes
 [`results/results.md`](results/results.md) and
 [`results/results.csv`](results/results.csv). The full run took about 2 s
-of wall time on a single CPU.
+of wall time on a single CPU for the five Day 1 baselines; with the four
+Kalman imputers it took about 23 minutes (almost all of it in the
+Nelder-Mead fits of the 2-state and 7-state models, each refitted on every
+one of the 40 masked series).
 
-## Results (measured 2026-12-15)
+## Results (measured 2026-12-16)
 
-Best per column in bold.
+Best per column in bold. Day 1 baselines are unchanged (same masks, same
+seeds); the four `kalman_*` rows are new. `kalman_local_level_log` is only
+run on PM2.5.
 
 ### PM2.5 (µg/m³)
 
@@ -139,8 +234,12 @@ MAE
 | mean | 70.47 | 72.63 | 65.74 | 70.71 |
 | forward_fill | 12.81 | 27.46 | 45.47 | 74.64 |
 | seasonal_naive_24h | 66.31 | 73.55 | 69.03 | 86.43 |
-| linear | **8.33** | **17.17** | **31.31** | **57.78** |
+| linear | 8.33 | 17.17 | 31.31 | 57.78 |
 | cubic_spline | 8.68 | 20.20 | 62.73 | 196.13 |
+| kalman_local_level | 8.33 | 17.17 | 31.31 | 57.78 |
+| kalman_local_linear_trend | 8.33 | 17.17 | 31.31 | 57.82 |
+| kalman_seasonal_24h | **8.32** | 16.95 | **30.74** | **56.67** |
+| kalman_local_level_log | 8.55 | **16.63** | 31.15 | 57.84 |
 
 RMSE
 
@@ -149,8 +248,12 @@ RMSE
 | mean | 95.38 | 99.20 | 84.10 | 92.68 |
 | forward_fill | 22.68 | 54.05 | 70.66 | 107.24 |
 | seasonal_naive_24h | 88.63 | 108.33 | 100.08 | 121.04 |
-| linear | 14.67 | **33.73** | **49.69** | **85.23** |
+| linear | 14.67 | 33.73 | 49.69 | 85.23 |
 | cubic_spline | **14.44** | 34.62 | 114.29 | 451.66 |
+| kalman_local_level | 14.67 | 33.73 | 49.69 | 85.23 |
+| kalman_local_linear_trend | 14.67 | 33.73 | 49.69 | 85.28 |
+| kalman_seasonal_24h | 14.71 | **32.68** | **46.48** | **82.85** |
+| kalman_local_level_log | 16.29 | 33.54 | 50.30 | 87.34 |
 
 ### Temperature (°C)
 
@@ -160,9 +263,12 @@ MAE
 |---|---:|---:|---:|---:|
 | mean | 10.64 | 10.62 | 10.98 | 10.55 |
 | forward_fill | 1.02 | 2.92 | 4.48 | 4.73 |
-| seasonal_naive_24h | 2.17 | 2.58 | **2.47** | **3.08** |
-| linear | **0.57** | **1.21** | 4.26 | 4.41 |
+| seasonal_naive_24h | 2.17 | 2.58 | 2.47 | 3.08 |
+| linear | **0.57** | 1.21 | 4.26 | 4.41 |
 | cubic_spline | 0.73 | 1.47 | 5.86 | 12.65 |
+| kalman_local_level | 0.57 | 1.21 | 4.26 | 4.41 |
+| kalman_local_linear_trend | 0.59 | 1.05 | 5.55 | 9.06 |
+| kalman_seasonal_24h | 0.59 | **1.03** | **1.84** | **2.37** |
 
 RMSE
 
@@ -170,14 +276,18 @@ RMSE
 |---|---:|---:|---:|---:|
 | mean | 12.24 | 12.22 | 12.77 | 12.30 |
 | forward_fill | 1.48 | 3.96 | 5.76 | 6.04 |
-| seasonal_naive_24h | 2.90 | 3.57 | **3.27** | **4.04** |
-| linear | **0.85** | **1.67** | 5.53 | 5.62 |
+| seasonal_naive_24h | 2.90 | 3.57 | 3.27 | 4.04 |
+| linear | 0.85 | 1.67 | 5.53 | 5.62 |
 | cubic_spline | 1.03 | 2.00 | 8.12 | 17.81 |
+| kalman_local_level | 0.85 | 1.67 | 5.53 | 5.62 |
+| kalman_local_linear_trend | 0.84 | 1.43 | 7.47 | 11.79 |
+| kalman_seasonal_24h | **0.84** | **1.35** | **2.43** | **3.10** |
 
 ### What the numbers say
 
-- **Linear interpolation is the baseline to beat.** It wins every PM2.5
-  column on MAE and is best on temperature for gaps up to 6 h.
+- **Linear interpolation was the Day 1 baseline to beat.** It won every
+  PM2.5 column on MAE among the baselines and was best on temperature for
+  gaps up to 6 h.
 - **The cubic spline gets worse than doing nothing on long gaps.** For 72 h
   PM2.5 gaps its MAE (196.13) is 2.8x the global mean's (70.71); on 72 h
   temperature gaps (12.65 °C) it is also worse than the mean (10.55 °C). A
@@ -186,13 +296,46 @@ RMSE
   competitive at L=1 (best PM2.5 RMSE, 14.44 vs 14.67).
   The mechanism, with measured overshoot and negative-concentration counts,
   is worked out in [docs/spline-overshoot.md](docs/spline-overshoot.md).
-- **Seasonality matters once a gap spans a cycle.** Temperature has a strong
-  daily cycle, so repeating yesterday wins at 24 h and 72 h. PM2.5 is driven
-  by multi-day pollution episodes rather than the clock, so the same trick is
-  worse than the mean there.
-- Long-gap errors for every method are large in absolute terms; none of
-  these baselines model the dynamics inside a gap. That is the point of the
-  Day 2 state-space model.
+- **The fitted local level *is* linear interpolation here.** Maximum
+  likelihood drives the observation noise to the floor on both series
+  (seed 0, L=72 fit on standardised data: $H/q_\mu \approx 3 \times 10^{-8}$
+  for PM2.5, $3 \times 10^{-7}$ for temperature). Hourly readings are smooth
+  relative to their hour-to-hour changes, so the model treats each reading
+  as exact. With $H \to 0$ the smoothed random-walk bridge between two
+  exact endpoints is the straight line (tested), and the measured errors
+  match linear interpolation to two decimals in every cell. The model adds
+  something linear interpolation does not have: a standard deviation that
+  grows like $\sqrt{k(L+1-k)/(L+1)}\,\sigma_\mu$ towards the middle of the
+  gap.
+- **The local linear trend does not help and can hurt.** On PM2.5 its slope
+  variance goes to the floor ($10^{-10}$), so it collapses to the local level
+  (72 h MAE 57.82 vs 57.78). On temperature the likelihood prefers a
+  wandering slope ($q_\nu = 0.0027$), which is a cubic-spline-like
+  extrapolator: 72 h MAE 9.06 °C, twice linear's 4.41. Good one-step
+  likelihood does not mean good 72-step bridges.
+- **The daily seasonal is the real Day 2 win, on temperature.** Level + 24 h
+  seasonal cuts temperature MAE to 1.84 °C at 24 h (linear 4.26, seasonal
+  naive 2.47) and 2.37 °C at 72 h (seasonal naive 3.08, linear 4.41): 23%
+  better than the best Day 1 method at 72 h and best in every column from
+  6 h up. It learns the average daily shape from all observed days instead
+  of copying one possibly unusual day.
+- **On PM2.5 the gains are small but consistent.** The seasonal model is best
+  on MAE at 1, 24 and 72 h and on RMSE from 6 h up: 72 h MAE 56.67 vs
+  linear's 57.78 (-1.9%), RMSE 82.85 vs 85.23 (-2.8%). PM2.5 has a weak
+  daily cycle under multi-day episodes, which a seasonal with near-constant
+  shape ($q_\gamma \approx 4 \times 10^{-6}$) picks up without the damage
+  that copying yesterday does.
+- **Log scale for PM2.5: mixed, reported as is.** `kalman_local_level_log`
+  has the best 6 h MAE (16.63 vs linear's 17.17) but is worse than linear on
+  RMSE at 1, 24 and 72 h (72 h: 87.34 vs 85.23), as expected from a median fill: interpolating in
+  log space bends the bridge towards the lower endpoint, which helps the
+  typical point and hurts on large spikes. Its fills are non-negative by
+  construction (tested); the plain models' fills are not guaranteed to be,
+  although with $H \to 0$ the local level never leaves the endpoint range.
+- Long-gap errors for every method are still large in absolute terms (best
+  PM2.5 72 h MAE 56.67 µg/m³). A univariate model only sees the gap's two
+  ends and the average daily shape; the weather covariates are where the
+  remaining signal is.
 
 ## Limitations
 
@@ -207,12 +350,23 @@ RMSE
   constant extrapolation at the series edges; the benchmark only scores
   interior gaps.
 - 5 seeds x 40 gaps; no confidence intervals yet.
+- Kalman models: Gaussian noise and time-invariant variances. PM2.5 is
+  heavy-tailed and its volatility changes with pollution episodes, so the
+  smoother's standard deviation is a model statement, not a calibrated
+  interval (not yet checked against coverage).
+- The variances are fitted on the last year (8,760 h) of each masked series
+  for speed, then applied to all five years. The approximate diffuse prior
+  ($P_0 = 10^4 I$, first $m$ terms dropped) is not the exact diffuse
+  likelihood.
+- Nelder-Mead finds a local maximum; with 2-3 parameters and a fixed start
+  this has been stable here, but it is not guaranteed.
+- The seasonal model has one daily period with 3 harmonics; no weekly cycle.
 
 ## Roadmap
 
-- **Day 2:** Kalman filter + Rauch-Tung-Striebel smoother for local-level and
-  local-linear-trend models, written from scratch, noise variances fitted by
-  maximum likelihood. Gives uncertainty bands inside gaps, not just a line.
+- **Day 2 (done, v0.2.0):** Kalman filter + Rauch-Tung-Striebel smoother
+  for local level, local linear trend and level + 24 h seasonal, written from
+  scratch, noise variances fitted by maximum likelihood.
 - **Day 3:** a small learned imputer (RNN or attention, NumPy or PyTorch on
   CPU) trained with the same masking procedure as a self-supervised task.
 - **Day 4:** browser demo on Vercel: erase a chunk of a series and watch each
@@ -224,6 +378,7 @@ RMSE
 src/ts_impute/
   methods.py    mean, forward fill, seasonal naive, linear, spline imputers
   spline.py     Thomas algorithm + natural cubic spline
+  kalman.py     state-space models, Kalman filter, RTS smoother, ML fit
   masking.py    contiguous gap masking on observed stretches
   metrics.py    MAE / RMSE on hidden points
   data.py       UCI Beijing PM2.5 downloader + loader
