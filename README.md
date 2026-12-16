@@ -355,8 +355,10 @@ RMSE
 - 5 seeds x 40 gaps; no confidence intervals yet.
 - Kalman models: Gaussian noise and time-invariant variances. PM2.5 is
   heavy-tailed and its volatility changes with pollution episodes, so the
-  smoother's standard deviation is a model statement, not a calibrated
-  interval (not yet checked against coverage).
+  smoother's standard deviation is a model statement. Measured coverage of
+  its bands on the masked gaps is in
+  [docs/band-coverage.md](docs/band-coverage.md): close to nominal for the
+  seasonal model on temperature, 92-95% at nominal 95% on PM2.5.
 - The variances are fitted on the last year (8,760 h) of each masked series
   for speed, then applied to all five years. The approximate diffuse prior
   ($P_0 = 10^4 I$, first $m$ terms dropped) is not the exact diffuse
@@ -386,6 +388,8 @@ src/ts_impute/
   metrics.py    MAE / RMSE on hidden points
   data.py       UCI Beijing PM2.5 downloader + loader
   benchmark.py  protocol + CLI, writes results/
+scripts/        spline overshoot and Kalman band-coverage experiments
+docs/           write-ups of measured experiments
 tests/          pytest suite (CI on Python 3.10 and 3.12)
 ```
 
