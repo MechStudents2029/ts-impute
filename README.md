@@ -296,6 +296,9 @@ RMSE
   competitive at L=1 (best PM2.5 RMSE, 14.44 vs 14.67).
   The mechanism, with measured overshoot and negative-concentration counts,
   is worked out in [docs/spline-overshoot.md](docs/spline-overshoot.md).
+  Which state-space model to pick, and why the trend model behaves like the
+  spline, is in
+  [docs/choosing-a-state-space-model.md](docs/choosing-a-state-space-model.md).
 - **The fitted local level *is* linear interpolation here.** Maximum
   likelihood drives the observation noise to the floor on both series
   (seed 0, L=72 fit on standardised data: $H/q_\mu \approx 3 \times 10^{-8}$
