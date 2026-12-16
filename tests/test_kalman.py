@@ -259,3 +259,46 @@ def test_kalman_smooth_std_is_largest_mid_gap():
     _, std = kalman_smooth(y, "local_level")
     assert std[220] > std[199] and std[220] > std[240]
     assert np.argmax(std[200:240]) in (19, 20)
+
+
+# --- Limits that connect the smoother to familiar estimators --------------
+
+def test_local_level_without_state_noise_is_the_sample_mean():
+    # q -> 0: the level is one constant seen through noise, so with a
+    # diffuse prior the smoothed level everywhere is the mean of the
+    # observed values (the "mean" baseline is a degenerate Kalman model).
+    rng = np.random.default_rng(10)
+    y = 3.0 + rng.normal(size=200)
+    y[rng.random(200) < 0.3] = np.nan
+    model = local_level(1e-14, 1.0)
+    fr = kalman_filter(y, model, P0=np.eye(1) * 1e8)
+    a_s, _ = rts_smoother(fr, model)
+    np.testing.assert_allclose(a_s[:, 0], np.nanmean(y), atol=1e-6)
+
+
+def test_local_linear_trend_without_state_noise_is_least_squares_line():
+    # q_level, q_slope -> 0: a fixed line seen through noise, so the
+    # smoothed level is the ordinary least-squares fit on observed points,
+    # evaluated at every t (including inside gaps).
+    rng = np.random.default_rng(11)
+    t = np.arange(150, dtype=float)
+    y = 2.0 - 0.05 * t + rng.normal(size=t.size)
+    y[40:70] = np.nan
+    obs = ~np.isnan(y)
+    slope, intercept = np.polyfit(t[obs], y[obs], 1)
+    model = local_linear_trend(1e-14, 1e-14, 1.0)
+    fr = kalman_filter(y, model, P0=np.eye(2) * 1e8)
+    a_s, _ = rts_smoother(fr, model)
+    np.testing.assert_allclose(a_s[:, 0], intercept + slope * t, atol=1e-4)
+    np.testing.assert_allclose(a_s[:, 1], slope, atol=1e-6)
+
+
+def test_seasonal_transition_is_a_rotation_with_period_24():
+    # Each harmonic block rotates by 2 pi j / 24, so T is orthogonal and
+    # T^24 = I: without seasonal noise the daily pattern repeats exactly
+    # and never decays, which is what lets it bridge multi-day gaps.
+    T = seasonal_level(1.0, 1.0, 1.0).T
+    S = T[1:, 1:]
+    np.testing.assert_allclose(S @ S.T, np.eye(6), atol=1e-12)
+    np.testing.assert_allclose(np.linalg.matrix_power(S, 24), np.eye(6), atol=1e-12)
+    assert not np.allclose(np.linalg.matrix_power(S, 12), np.eye(6))
