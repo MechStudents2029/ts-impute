@@ -19,10 +19,21 @@ from pathlib import Path
 import numpy as np
 
 from .masking import mask_gaps
+from .kalman import KALMAN_METHODS
 from .methods import METHODS
 
 DEFAULT_GAPS = (1, 6, 24, 72)
 DEFAULT_SERIES = ("pm2.5", "TEMP")
+ALL_METHODS = {**METHODS, **KALMAN_METHODS}
+
+
+def methods_for(series, methods=ALL_METHODS):
+    """Drop imputers marked `positive_only` (log-scale models) when the
+    series has negative observed values."""
+    x = np.asarray(series, dtype=float)
+    nonpos = bool(np.nanmin(x) < 0)
+    return {k: f for k, f in methods.items()
+            if not (nonpos and getattr(f, "positive_only", False))}
 
 
 def run(series, gap_lengths=DEFAULT_GAPS, seeds=range(5), n_gaps=40,
@@ -82,7 +93,10 @@ def main(argv=None):
     p.add_argument("--gaps", nargs="+", type=int, default=list(DEFAULT_GAPS))
     p.add_argument("--seeds", type=int, default=5)
     p.add_argument("--n-gaps", type=int, default=40)
+    p.add_argument("--methods", nargs="+", default=list(ALL_METHODS),
+                   choices=list(ALL_METHODS))
     a = p.parse_args(argv)
+    chosen = {k: ALL_METHODS[k] for k in a.methods}
 
     data = load_beijing_pm25(a.data_dir)
     out = Path(a.out)
@@ -90,7 +104,8 @@ def main(argv=None):
     all_rows, md = [], []
     for name in a.series:
         x = data[name]
-        rows = run(x, a.gaps, range(a.seeds), a.n_gaps)
+        rows = run(x, a.gaps, range(a.seeds), a.n_gaps,
+                   methods=methods_for(x, chosen))
         for r in rows:
             r["series"] = name
         all_rows += rows

@@ -1,6 +1,9 @@
 """ts-impute: missing-value imputation for time series.
 
 Day 1: classical baselines and a gap-masking benchmark harness.
+Day 2: Kalman filter + RTS smoother imputers (local level, local linear
+trend, level + 24 h seasonal) with noise variances fitted by maximum
+likelihood.
 """
 
 from .methods import (
@@ -10,6 +13,19 @@ from .methods import (
     mean_fill,
     seasonal_naive,
     spline_interpolation,
+)
+from .kalman import (
+    KALMAN_METHODS,
+    kalman_filter,
+    kalman_local_level,
+    kalman_local_level_log,
+    kalman_local_linear_trend,
+    kalman_seasonal,
+    kalman_smooth,
+    local_level,
+    local_linear_trend,
+    rts_smoother,
+    seasonal_level,
 )
 from .spline import NaturalCubicSpline, solve_tridiagonal
 from .masking import mask_gaps
@@ -22,6 +38,17 @@ __all__ = [
     "mean_fill",
     "seasonal_naive",
     "spline_interpolation",
+    "KALMAN_METHODS",
+    "kalman_filter",
+    "kalman_local_level",
+    "kalman_local_level_log",
+    "kalman_local_linear_trend",
+    "kalman_seasonal",
+    "kalman_smooth",
+    "local_level",
+    "local_linear_trend",
+    "rts_smoother",
+    "seasonal_level",
     "NaturalCubicSpline",
     "solve_tridiagonal",
     "mask_gaps",
@@ -29,4 +56,4 @@ __all__ = [
     "rmse",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
