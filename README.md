@@ -242,10 +242,12 @@ on one side, $s_t = \sqrt{d}$). Why this $s_t$: if the series were a random
 walk with step variance $q$, then conditioned on the two gap endpoints the
 point at distance $d_1, d_2$ deviates from the straight line with variance
 $q\, d_1 d_2 / (d_1 + d_2)$ (a Brownian bridge). So $s_t$ is the shape of
-linear interpolation's own error: zero next to an observation, largest in
-the middle of a gap, growing like $\sqrt L$. The network only has to learn an
-$O(1)$ correction $r_t$, and an untrained network ($W_3 \approx 0$) is exactly
-linear interpolation.
+linear interpolation's own error: zero at an observation, smallest next to
+one, largest in the middle of a gap, growing like $\sqrt L$. The network only
+has to learn an $O(1)$ correction $r_t$. With a zero output layer the imputer
+is exactly linear interpolation inside any window that brackets the gap,
+and on a long series close to it (windows that cut a gap at their edge see
+one side only; `tests/test_learned_limits.py`).
 
 **Self-supervised loss.** Training windows come from the training years.
 In each window one contiguous gap of length $L$ (log-uniform on $1..96$ h) is
