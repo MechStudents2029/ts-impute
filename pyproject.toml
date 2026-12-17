@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ts-impute"
-version = "0.2.0"
+version = "0.3.0"
 description = "Missing-value imputation for time series: baselines, Kalman smoothing, learned imputers, and an honest gap-masking benchmark."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,7 @@ test = ["pytest>=7", "scipy>=1.9"]
 
 [project.scripts]
 ts-impute-bench = "ts_impute.benchmark:main"
+ts-impute-heldout = "ts_impute.heldout:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
