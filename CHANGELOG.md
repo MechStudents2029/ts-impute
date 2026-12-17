@@ -4,7 +4,32 @@ All notable changes to this project. Versions follow semantic versioning.
 
 ## [Unreleased]
 
-- Day 4: browser demo.
+### Added
+- `docs/learned-imputer.md`: design of the learned imputer one choice at a
+  time, derivation of the Brownian-bridge output scale, backward pass, and
+  measured failure cases.
+- `scripts/learned_error_analysis.py` and `results/error_analysis.md`:
+  learned vs seasonal Kalman vs linear on the test years by distance to the
+  gap edge, by season and per gap. Measured: on 72 h PM2.5 gaps the learned
+  model has the lower gap MAE than the Kalman in 47% of gaps (54% on
+  temperature); it is worse 1-3 h from the gap edge on both series and worse
+  on winter (DJF) PM2.5 gaps (88.12 vs 84.02 µg/m³).
+- `tests/test_readme_numbers.py`: every number in the README result tables
+  must equal the results CSVs (rounded), and bold cells must be the best.
+- `tests/test_learned_limits.py`: a zero output layer gives exactly linear
+  interpolation inside a window; the correction next to an observation is
+  bounded by the bridge scale.
+
+### Fixed
+- README / docs no longer claim that outages longer than the window fall
+  back to linear interpolation: they are filled by one-sided windows
+  (learned extrapolation from the nearest edge); only points with no usable
+  window fall back. The "untrained network is exactly linear interpolation"
+  statement is now qualified (exact inside a window, close on a long
+  series because of edge windows).
+
+### Next
+- Day 4: browser demo on Vercel.
 
 ## [0.3.0] - 2026-12-17
 
