@@ -536,6 +536,10 @@ Training: best validation checkpoint at step 4,250 of 8,000 for PM2.5 and
   years are not perfectly untouched; a cleaner protocol would have made
   those choices on 2012 only. Window size, width, learning rate and step
   count were not tuned.
+- The design choices, the derivation of the bridge scale and the failure
+  cases (worse in the first hours of every gap, worse on winter PM2.5, a
+  47% per-gap win rate against the Kalman on 72 h PM2.5 gaps) are written up
+  with measured numbers in [docs/learned-imputer.md](docs/learned-imputer.md).
 
 ## Limitations
 
@@ -566,8 +570,10 @@ Training: best validation checkpoint at step 4,250 of 8,000 for PM2.5 and
 - Learned imputer: one seed, one architecture, one training run per series;
   no error bars over training seeds. It is univariate like everything else
   here, sees at most one week of context, gives no uncertainty, and was
-  trained on two years of one station. Gaps longer than about 5 days
-  (fewer than $W/4$ observed points in every window) fall back to linear
+  trained on two years of one station. Natural outages longer than the
+  one-week window are filled by one-sided windows (learned extrapolation
+  from the nearest edge), which the benchmark does not score; only points
+  with no usable window (fewer than $W/4$ observed) fall back to linear
   interpolation.
 
 ## Roadmap
@@ -594,7 +600,7 @@ src/ts_impute/
   metrics.py    MAE / RMSE on hidden points
   data.py       UCI Beijing PM2.5 downloader + loader
   benchmark.py  protocol + CLI, writes results/
-scripts/        spline overshoot and Kalman band-coverage experiments
+scripts/        spline overshoot, Kalman band-coverage, learned error analysis
 docs/           write-ups of measured experiments
 tests/          pytest suite (CI on Python 3.10 and 3.12)
 ```
