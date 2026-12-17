@@ -18,7 +18,7 @@ grow. It implements imputers from scratch, from classical baselines to
 state-space smoothing and a small learned model, and scores all of them with
 the same gap-masking protocol on real sensor data.
 
-## Status (Day 2 of 4)
+## Status (Day 3 of 4)
 
 - [x] Baselines: mean, forward fill, seasonal naive (24 h), linear
       interpolation, natural cubic spline (from scratch, tridiagonal solve)
@@ -26,7 +26,9 @@ the same gap-masking protocol on real sensor data.
 - [x] Real public dataset with downloader + checksum
 - [x] Day 2: Kalman filter + RTS smoother (local level, local linear trend,
       level + 24 h seasonal), noise variances by maximum likelihood
-- [ ] Day 3: small learned imputer (NumPy / PyTorch CPU)
+- [x] Day 3: small learned imputer: masked-window MLP in NumPy with
+      hand-written backprop, trained self-supervised on 2010-2012 and scored
+      on held-out 2013-2014
 - [ ] Day 4: interactive browser demo
 
 ## Quick start
@@ -37,6 +39,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[test]"
 pytest -q
 python -m ts_impute.benchmark          # downloads the data (~2 MB), writes results/
+python -m ts_impute.heldout            # trains the learned imputer, held-out table
 ```
 
 ```python
@@ -49,6 +52,10 @@ linear_interpolation(x)   # array([1., 2., 3., 4., 5.])
 from ts_impute import kalman_seasonal, kalman_smooth
 kalman_seasonal(hourly)  # any hourly 1-D array with NaNs: level + 24 h cycle
 mean, std = kalman_smooth(x, "local_level")  # smoothed fill and its std
+
+from ts_impute import LearnedImputer
+imp = LearnedImputer(seed=0).fit(train_hourly)   # ~75 s on a CPU for 3 years
+imp(test_hourly)                                 # or LearnedImputer.load(path)
 ```
 
 Every imputer takes a 1-D float array with `NaN` for missing values and
@@ -198,6 +205,88 @@ $\log(1 + x)$ and returns $\exp(\hat m) - 1$, the posterior *median* on the
 original scale rather than the mean. It is only run on series with no
 negative values (so not on temperature).
 
+### Learned imputer (Day 3)
+
+`ts_impute/learned.py` is a masked-window MLP written from scratch in NumPy,
+with the backward pass derived by hand. It is deliberately small (239,784
+parameters, trains in about 75 s on one CPU) so that every line of it can be
+read and checked.
+
+**Input.** Take a window of $W = 168$ hours (one week) of the series with
+NaNs. Let $m_t \in \{0, 1\}$ mark observed points and standardise by the
+window's own observed mean $\mu$ and standard deviation $\sigma$, so one
+network handles a clean week and a smog week alike:
+
+$$z_t = m_t\,\frac{x_t - \mu}{\sigma}, \qquad
+\ell_t = \frac{\operatorname{lin}_t - \mu}{\sigma},$$
+
+where $\operatorname{lin}$ is linear interpolation inside the window. The
+input vector is $u = [z, m, \ell, \phi(h_0)] \in \mathbb R^{3W+6}$, with
+$\phi(h_0) = (\sin, \cos)(2\pi k h_0 / 24)$, $k = 1, 2, 3$, the hour of day
+of the window's first point.
+
+**Network.** Two tanh layers of width 256 and a linear output with one unit
+per position in the window:
+
+$$h_1 = \tanh(u W_1 + b_1), \quad h_2 = \tanh(h_1 W_2 + b_2), \quad
+r = h_2 W_3 + b_3 \in \mathbb R^{W}.$$
+
+**Output: a scaled correction to linear interpolation.**
+
+$$\hat x_t = \operatorname{lin}_t + \sigma\, s_t\, r_t, \qquad
+s_t = \sqrt{\frac{d_1 d_2}{d_1 + d_2}},$$
+
+where $d_1$, $d_2$ are the distances from $t$ to the nearest observed point on
+the left and on the right ($s_t = 0$ at observed points; with no observation
+on one side, $s_t = \sqrt{d}$). Why this $s_t$: if the series were a random
+walk with step variance $q$, then conditioned on the two gap endpoints the
+point at distance $d_1, d_2$ deviates from the straight line with variance
+$q\, d_1 d_2 / (d_1 + d_2)$ (a Brownian bridge). So $s_t$ is the shape of
+linear interpolation's own error: zero next to an observation, largest in
+the middle of a gap, growing like $\sqrt L$. The network only has to learn an
+$O(1)$ correction $r_t$, and an untrained network ($W_3 \approx 0$) is exactly
+linear interpolation.
+
+**Self-supervised loss.** Training windows come from the training years.
+In each window one contiguous gap of length $L$ (log-uniform on $1..96$ h) is
+hidden on points that are really observed, and the loss is the weighted
+squared error on those hidden points only, in standardised units:
+
+$$\mathcal L = \frac{\sum_{b,t} g_{bt}\,\big(s_{bt} r_{bt} - y_{bt}\big)^2}{\sum_{b,t} g_{bt}},
+\qquad y_{bt} = \frac{x_{bt} - \operatorname{lin}_{bt}}{\sigma_b},
+\qquad g_{bt} = \frac{1}{L_b}\,[t \text{ hidden}].$$
+
+The weight $1/L$ makes every window count equally; with plain per-point
+averaging the 72 points of a long gap outvote a 1-hour gap 72 to 1 and the
+model gets visibly worse on short gaps.
+
+**Backward pass.** With $\delta_r = \partial \mathcal L / \partial r =
+2\, g \odot s \odot (s \odot r - y) / \sum g$ and
+$\tanh'(a) = 1 - \tanh^2(a)$:
+
+$$\nabla W_3 = h_2^\top \delta_r, \quad
+\delta_2 = (\delta_r W_3^\top) \odot (1 - h_2^2), \quad
+\nabla W_2 = h_1^\top \delta_2, \quad
+\delta_1 = (\delta_2 W_2^\top) \odot (1 - h_1^2), \quad
+\nabla W_1 = u^\top \delta_1,$$
+
+and each bias gradient is the column sum of the matching $\delta$. A test
+compares every one of these entries with central finite differences
+($\varepsilon = 10^{-6}$, max relative error $< 10^{-6}$).
+
+**Training.** Adam ($\beta = 0.9, 0.999$), learning rate $10^{-3}$ with
+cosine decay, weight decay $10^{-5}$ on the matrices, batch 128 windows,
+8,000 steps, seed 0. Every 250 steps the loss on 2,048 fixed validation
+windows drawn from 2012 is computed and the best checkpoint is kept.
+
+**Inference.** Tile the series with windows at stride $W/8 = 21$ h. Each
+missing point gets the average of the predictions of every window that
+contains it, weighted by a Hann taper $\sin^2(\pi (k + \frac12)/W)$ of its
+position $k$ in the window, so predictions made near a window edge (little
+context on one side) count less. Windows with fewer than $W/4$ observed
+points are skipped and anything left uncovered falls back to linear
+interpolation. Observed values are copied through unchanged (tested).
+
 ## Benchmark protocol
 
 1. Start from the real series, natural gaps included.
@@ -340,6 +429,114 @@ RMSE
   ends and the average daily shape; the weather covariates are where the
   remaining signal is.
 
+## Day 3: learned imputer on held-out years (measured 2026-12-17)
+
+A learned model must not be scored on the data it was trained on, so this
+comparison splits the series in time:
+
+| years | hours | used for |
+|---|---:|---|
+| 2010-2011 | 17,520 | training windows |
+| 2012 | 8,784 | validation: checkpoint selection only |
+| 2013-2014 | 17,520 | test: the gap-masking protocol |
+
+On the test years the protocol is exactly the one above (gap lengths
+1/6/24/72 h, seeds 0-4, 40 gaps per seed, MAE/RMSE on hidden points only),
+and linear interpolation, seasonal naive and the Day 2 seasonal Kalman are
+re-run on the same masks. Every number below is therefore measured on the
+same 2013-2014 hidden points. They are **not** the same numbers as the
+full-series tables above (different years, and the test years have far fewer
+natural gaps: 1.03% vs 4.72% for PM2.5); for example linear 72 h PM2.5 MAE is
+56.71 here and 57.78 on the full series, the seasonal Kalman 55.50 vs 56.67.
+
+Reproduce with `python -m ts_impute.heldout` (writes
+[`results/heldout.md`](results/heldout.md),
+[`results/heldout.csv`](results/heldout.csv), the training curves in
+[`results/heldout_training.json`](results/heldout_training.json) and the
+trained weights `results/learned_{pm25,TEMP}.npz`). Wall time 3 min 30 s
+with 8 worker processes: about 75 s of training per series, the rest is
+mostly the Kalman fits (one per masked series). Training is deterministic
+for a given seed (tested); a second run reproduced the learned rows and
+the saved weights byte for byte.
+
+### PM2.5 (µg/m³), test years 2013-2014
+
+MAE
+
+| method | L=1 | L=6 | L=24 | L=72 |
+|---|---:|---:|---:|---:|
+| linear | **7.85** | **13.25** | 38.81 | 56.71 |
+| seasonal_naive_24h | 68.19 | 75.41 | 68.48 | 90.11 |
+| kalman_seasonal_24h | 7.92 | 13.46 | **38.18** | **55.50** |
+| learned_mlp | 8.19 | 14.28 | 38.38 | 55.89 |
+
+RMSE
+
+| method | L=1 | L=6 | L=24 | L=72 |
+|---|---:|---:|---:|---:|
+| linear | **13.31** | 22.33 | 66.30 | 85.99 |
+| seasonal_naive_24h | 91.95 | 113.71 | 99.74 | 128.43 |
+| kalman_seasonal_24h | 13.33 | **22.31** | **63.30** | 83.81 |
+| learned_mlp | 13.58 | 22.71 | 63.31 | **80.48** |
+
+### Temperature (°C), test years 2013-2014
+
+MAE
+
+| method | L=1 | L=6 | L=24 | L=72 |
+|---|---:|---:|---:|---:|
+| linear | **0.62** | 1.37 | 4.30 | 4.48 |
+| seasonal_naive_24h | 2.54 | 2.39 | 2.73 | 3.16 |
+| kalman_seasonal_24h | 0.63 | **1.01** | 2.07 | 2.38 |
+| learned_mlp | 0.78 | 1.08 | **1.85** | **2.29** |
+
+RMSE
+
+| method | L=1 | L=6 | L=24 | L=72 |
+|---|---:|---:|---:|---:|
+| linear | 0.87 | 1.84 | 5.67 | 5.73 |
+| seasonal_naive_24h | 3.24 | 3.17 | 3.57 | 4.12 |
+| kalman_seasonal_24h | **0.87** | **1.31** | 2.75 | 3.08 |
+| learned_mlp | 1.02 | 1.40 | **2.42** | **2.95** |
+
+Training: best validation checkpoint at step 4,250 of 8,000 for PM2.5 and
+7,750 for temperature; 74 s and 77 s of training.
+
+### What the Day 3 numbers say
+
+- **Temperature, long gaps: the learned model wins.** 24 h MAE 1.85 °C vs
+  2.07 for the seasonal Kalman (-11%) and 2.73 for seasonal naive; 72 h MAE
+  2.29 vs 2.38 (-4%) and 3.16. RMSE is also best at 24 and 72 h (2.42 and
+  2.95). It sees a whole week around the gap, so it can use the shape of the
+  neighbouring days and the level on both sides at once.
+- **PM2.5: it does not beat the Kalman on MAE.** At 72 h, 55.89 vs 55.50
+  µg/m³ (+0.7%, a loss), although both beat linear (56.71); at 24 h, 38.38
+  vs 38.18. On 72 h RMSE it is best, 80.48 vs 83.81 (-4.0%): fewer very
+  large errors, slightly larger typical ones. At 24 h RMSE it ties the
+  Kalman (63.31 vs 63.30).
+- **Short gaps: it loses everywhere.** At 1 h and 6 h linear interpolation
+  (or the Kalman) is better on both series and both metrics: PM2.5 1 h MAE
+  8.19 vs 7.85 (+4%), 6 h 14.28 vs 13.25 (+8%); temperature 1 h 0.78 vs
+  0.62 °C. For a one-hour hole the straight line between neighbours is
+  almost the best possible guess and any learned correction mostly adds
+  noise. A practical rule from these numbers: linear interpolation for
+  gaps of a few hours, and the seasonal Kalman or the learned model for gaps
+  of a day or more. (That switch is not implemented, because picking its
+  threshold from this table would be tuning on the test years.)
+- **The learned model is not a free win.** It needs a train/validation/test
+  split, about 75 s of training per series and 240k parameters to land
+  within a few percent of a 3-parameter state-space model whose variances
+  are fitted in seconds. The Kalman also returns a standard deviation; this
+  network returns a point estimate only.
+- **Honesty note on tuning.** Two design choices (the Brownian-bridge output
+  scale $s_t$ and the $1/L$ loss weight) were adopted after three short
+  development runs that were scored on the 2013-2014 test years (without
+  the Kalman baseline). Without them, short-gap errors were clearly worse
+  (temperature 1 h MAE 1.44 °C in the first development run). So the test
+  years are not perfectly untouched; a cleaner protocol would have made
+  those choices on 2012 only. Window size, width, learning rate and step
+  count were not tuned.
+
 ## Limitations
 
 - One station, one pollutant and one weather variable. Results may not
@@ -366,14 +563,21 @@ RMSE
 - Nelder-Mead finds a local maximum; with 2-3 parameters and a fixed start
   this has been stable here, but it is not guaranteed.
 - The seasonal model has one daily period with 3 harmonics; no weekly cycle.
+- Learned imputer: one seed, one architecture, one training run per series;
+  no error bars over training seeds. It is univariate like everything else
+  here, sees at most one week of context, gives no uncertainty, and was
+  trained on two years of one station. Gaps longer than about 5 days
+  (fewer than $W/4$ observed points in every window) fall back to linear
+  interpolation.
 
 ## Roadmap
 
 - **Day 2 (done, v0.2.0):** Kalman filter + Rauch-Tung-Striebel smoother
   for local level, local linear trend and level + 24 h seasonal, written from
   scratch, noise variances fitted by maximum likelihood.
-- **Day 3:** a small learned imputer (RNN or attention, NumPy or PyTorch on
-  CPU) trained with the same masking procedure as a self-supervised task.
+- **Day 3 (done, v0.3.0):** a masked-window MLP imputer in NumPy with
+  hand-written backprop, trained self-supervised on 2010-2012 with the same
+  kind of gap masking, scored on held-out 2013-2014.
 - **Day 4:** browser demo on Vercel: erase a chunk of a series and watch each
   method fill it.
 
@@ -384,6 +588,8 @@ src/ts_impute/
   methods.py    mean, forward fill, seasonal naive, linear, spline imputers
   spline.py     Thomas algorithm + natural cubic spline
   kalman.py     state-space models, Kalman filter, RTS smoother, ML fit
+  learned.py    masked-window MLP imputer, manual backprop, Adam
+  heldout.py    train/validation/test split by year + held-out benchmark
   masking.py    contiguous gap masking on observed stretches
   metrics.py    MAE / RMSE on hidden points
   data.py       UCI Beijing PM2.5 downloader + loader

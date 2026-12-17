@@ -4,6 +4,9 @@ Day 1: classical baselines and a gap-masking benchmark harness.
 Day 2: Kalman filter + RTS smoother imputers (local level, local linear
 trend, level + 24 h seasonal) with noise variances fitted by maximum
 likelihood.
+Day 3: a small learned imputer (masked-window MLP, NumPy, hand-written
+backprop) trained self-supervised on early years and scored on held-out
+later years.
 """
 
 from .methods import (
@@ -27,6 +30,7 @@ from .kalman import (
     rts_smoother,
     seasonal_level,
 )
+from .learned import LearnedImputer, WindowMLP
 from .spline import NaturalCubicSpline, solve_tridiagonal
 from .masking import mask_gaps
 from .metrics import mae, rmse
@@ -49,6 +53,8 @@ __all__ = [
     "local_linear_trend",
     "rts_smoother",
     "seasonal_level",
+    "LearnedImputer",
+    "WindowMLP",
     "NaturalCubicSpline",
     "solve_tridiagonal",
     "mask_gaps",
@@ -56,4 +62,4 @@ __all__ = [
     "rmse",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

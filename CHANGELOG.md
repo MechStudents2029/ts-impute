@@ -4,7 +4,46 @@ All notable changes to this project. Versions follow semantic versioning.
 
 ## [Unreleased]
 
-- Day 3: small learned imputer.
+- Day 4: browser demo.
+
+## [0.3.0] - 2026-12-17
+
+### Added
+- `ts_impute.learned`: masked-window MLP imputer written from scratch in
+  NumPy (`LearnedImputer`, `WindowMLP`).
+  - One-week windows standardised by their own observed mean/std; inputs
+    are values, observed mask, window-local linear interpolation and
+    hour-of-day harmonics; two tanh layers of 256; 239,784 parameters.
+  - Output is a correction to linear interpolation scaled by the
+    Brownian-bridge factor sqrt(d1 d2 / (d1 + d2)), so it is zero at
+    observed points by construction.
+  - Self-supervised masked-MSE loss on hidden gaps, weighted 1/L per gap;
+    hand-written backward pass; Adam with cosine decay; best-validation
+    checkpoint; `save`/`load` (float32 `.npz`).
+  - Inference tiles the series with overlapping windows and Hann-weighted
+    averaging; falls back to linear interpolation where no window is usable.
+- `ts_impute.heldout` (`ts-impute-heldout`): year-based split (train
+  2010-2011, validation 2012, test 2013-2014) and the Day 1-2 gap-masking
+  protocol on the test years, with linear, seasonal naive and the seasonal
+  Kalman re-run on the same masks; parallel workers. Writes
+  `results/heldout.{md,csv}`, `results/heldout_training.json` and the trained
+  weights.
+- 15 tests: finite-difference gradient check of every parameter, loss
+  ignores unhidden points, bridge-scale closed form, scale/shift invariance
+  of the inputs, observed values untouched / no NaNs, beats linear on a
+  synthetic daily cycle, fallbacks, determinism for a seed, save/load,
+  disjoint split, training never reads the validation or test segment.
+- README: model, loss and backprop derivation; held-out results; tuning
+  disclosure.
+
+### Measured (2026-12-17, held-out test years 2013-2014)
+- Temperature, MAE: learned 1.85 / 2.29 °C at 24 / 72 h vs seasonal Kalman
+  2.07 / 2.38 and seasonal naive 2.73 / 3.16 (learned best).
+- PM2.5, 72 h: learned MAE 55.89 vs seasonal Kalman 55.50 and linear 56.71
+  µg/m³ (learned loses to the Kalman on MAE); RMSE 80.48 vs 83.81 / 85.99
+  (learned best).
+- 1 h and 6 h gaps: the learned model is worse than linear interpolation on
+  both series (PM2.5 1 h MAE 8.19 vs 7.85; temperature 0.78 vs 0.62).
 
 ## [0.2.0] - 2026-12-16
 
@@ -63,6 +102,7 @@ All notable changes to this project. Versions follow semantic versioning.
   seasonal naive 86.43, cubic spline 196.13 µg/m³.
 - Temperature, 72 h gaps, MAE: seasonal naive 3.08, linear 4.41 °C.
 
-[Unreleased]: https://github.com/MechStudents2029/ts-impute/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/MechStudents2029/ts-impute/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/MechStudents2029/ts-impute/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MechStudents2029/ts-impute/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MechStudents2029/ts-impute/releases/tag/v0.1.0
