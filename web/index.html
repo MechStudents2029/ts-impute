@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ts-impute — interactive time-series imputation demo</title>
+    <meta
+      name="description"
+      content="Erase any gap in held-out Beijing TEMP or PM2.5 sensor data and watch forward fill, linear interpolation, natural cubic spline, seasonal Kalman/RTS smoother, and a trained masked-window MLP fill it live in TypeScript."
+    />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header class="page-header">
+      <div class="header-top">
+        <h1>ts-impute <span class="sub">interactive imputation demo</span></h1>
+        <a
+          class="repo-link"
+          href="https://github.com/MechStudents2029/ts-impute"
+          target="_blank"
+          rel="noopener"
+        >
+          GitHub &amp; benchmark →
+        </a>
+      </div>
+      <p class="lede">
+        Held-out 2013–2014 hourly windows from the
+        <a
+          href="https://archive.ics.uci.edu/dataset/381/beijing+pm2+5+data"
+          target="_blank"
+          rel="noopener"
+        >UCI Beijing PM2.5 dataset</a>.
+        All five imputers — including the 7-state seasonal Kalman/RTS smoother and the
+        trained 240k-parameter masked-window MLP — run <strong>100% client-side in your browser</strong>.
+        Click and drag anywhere on the chart to erase a gap and watch each method reconstruct it.
+      </p>
+    </header>
+
+    <main>
+      <section class="card controls-card">
+        <div class="control-row">
+          <div class="control-group">
+            <label class="group-label">Series</label>
+            <div class="segmented" id="series-picker"></div>
+          </div>
+          <div class="control-group grow">
+            <label class="group-label">Held-out 2013–2014 window (10 days / 240 h)</label>
+            <div class="window-pills" id="window-picker"></div>
+          </div>
+        </div>
+
+        <div class="control-row gap-controls">
+          <div class="control-group">
+            <label class="group-label">Gap length presets</label>
+            <div class="preset-buttons" id="gap-presets"></div>
+          </div>
+          <div class="control-group slider-group">
+            <label class="group-label" for="gap-start">
+              Gap start: <strong id="gap-start-val"></strong>
+            </label>
+            <input type="range" id="gap-start" min="1" max="230" value="96" />
+          </div>
+          <div class="control-group slider-group">
+            <label class="group-label" for="gap-len">
+              Gap length: <strong id="gap-len-val"></strong>
+            </label>
+            <input type="range" id="gap-len" min="1" max="96" value="24" />
+          </div>
+        </div>
+      </section>
+
+      <section class="card chart-card">
+        <div class="chart-toolbar">
+          <div class="method-toggles" id="method-toggles"></div>
+          <div class="overlay-toggles">
+            <label class="check-pill">
+              <input type="checkbox" id="toggle-band" checked />
+              <span>Kalman 95% band</span>
+            </label>
+            <label class="check-pill">
+              <input type="checkbox" id="toggle-truth" checked />
+              <span>Ground truth</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="chart-stage" id="chart-stage">
+          <canvas id="chart-canvas"></canvas>
+          <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+        </div>
+        <p class="chart-hint">
+          Drag horizontally on the chart to erase any contiguous outage. Hover to inspect values and per-hour errors.
+          <span class="timing-badge" id="timing-badge"></span>
+        </p>
+      </section>
+
+      <section class="grid-two">
+        <div class="card">
+          <h2 class="section-title">Live error on erased gap</h2>
+          <p class="section-sub" id="gap-summary"></p>
+          <div class="table-wrap">
+            <table class="metrics-table" id="live-metrics-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th class="num">MAE</th>
+                  <th class="num">RMSE</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="section-title">Why each method wins or loses</h2>
+          <div class="explainer">
+            <p>
+              <strong>Short gaps (1–6 h):</strong> Linear interpolation is hard to beat.
+              Over a few hours, both temperature and PM2.5 move nearly linearly between
+              endpoints; extra model complexity mostly adds variance.
+            </p>
+            <p>
+              <strong>Long temperature gaps (24–72 h):</strong> Straight lines cut right
+              through the 24-hour diurnal cycle. Both the seasonal Kalman/RTS smoother
+              (3 daily harmonics) and the masked-window MLP recover the daily wave, cutting
+              72 h held-out TEMP MAE from <code>4.48 °C</code> (linear) to
+              <code>2.38 °C</code> (Kalman) and <code>2.29 °C</code> (MLP).
+            </p>
+            <p>
+              <strong>Why PM2.5 spikes stay hard:</strong> Pollution episodes are driven by
+              wind fronts and temperature inversions, not a clock. No univariate imputer can
+              predict a sudden spike or clearance inside a multi-day outage — on held-out
+              72 h PM2.5 gaps, all methods sit around <code>55.5–56.7 µg/m³</code> MAE.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="section-title">Held-out 2013–2014 benchmark context</h2>
+        <p class="section-sub">
+          Full protocol from <code>results/heldout.csv</code>: 5 seeds × 40 random gaps per length
+          on the 2-year held-out split (2013–2014) for <strong id="bench-series-label"></strong>.
+        </p>
+        <div class="table-wrap">
+          <table class="metrics-table" id="heldout-table">
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th class="num">1 h MAE</th>
+                <th class="num">6 h MAE</th>
+                <th class="num">24 h MAE</th>
+                <th class="num">72 h MAE</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      Data: UCI Beijing PM2.5 (CC BY 4.0, Liang et al. 2015). Zero backend, zero API keys —
+      every imputer runs in plain TypeScript and is verified against the Python implementation in CI.
+    </footer>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
