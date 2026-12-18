@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/MechStudents2029/ts-impute/actions/workflows/ci.yml/badge.svg)](https://github.com/MechStudents2029/ts-impute/actions/workflows/ci.yml)
 
+**[Live interactive demo → ts-impute.vercel.app](https://ts-impute.vercel.app)**
+
 **Missing-value imputation for time series, with an honest benchmark.**
 
 Sensors drop out. Air-quality monitors go offline for maintenance, loggers
@@ -18,7 +20,7 @@ grow. It implements imputers from scratch, from classical baselines to
 state-space smoothing and a small learned model, and scores all of them with
 the same gap-masking protocol on real sensor data.
 
-## Status (Day 3 of 4)
+## Status (Day 4 of 4)
 
 - [x] Baselines: mean, forward fill, seasonal naive (24 h), linear
       interpolation, natural cubic spline (from scratch, tridiagonal solve)
@@ -29,7 +31,7 @@ the same gap-masking protocol on real sensor data.
 - [x] Day 3: small learned imputer: masked-window MLP in NumPy with
       hand-written backprop, trained self-supervised on 2010-2012 and scored
       on held-out 2013-2014
-- [ ] Day 4: interactive browser demo
+- [x] Day 4: interactive browser demo at [ts-impute.vercel.app](https://ts-impute.vercel.app) — erase any gap on held-out 2013–2014 TEMP or PM2.5 windows and watch all five imputers run live in plain TypeScript
 
 ## Quick start
 
@@ -578,6 +580,28 @@ Training: best validation checkpoint at step 4,250 of 8,000 for PM2.5 and
   with no usable window (fewer than $W/4$ observed) fall back to linear
   interpolation.
 
+## Browser demo
+
+**[ts-impute.vercel.app](https://ts-impute.vercel.app)** runs completely client-side
+with zero backend and zero API keys (`web/`). Pick either `TEMP` or `PM2.5` and one of
+six clean 10-day (240 h) windows from the held-out 2013–2014 test split, then click and
+drag on the chart (or use the sliders / 1 h, 6 h, 24 h, 48 h, 72 h presets) to erase
+any contiguous gap.
+
+All five imputers execute live in plain TypeScript:
+
+- `forwardFill`, `linearInterpolation`, and `cubicSpline` (Thomas algorithm)
+- `seasonalKalman`: 7-state seasonal-level Kalman filter + RTS smoother with a toggleable
+  95% confidence band, using variances fitted strictly on 2010–2012
+- `learnedMlp`: forward pass of the trained 239,784-parameter masked-window MLP
+  exported losslessly from `results/learned_TEMP.npz` and `results/learned_pm25.npz`
+
+Vitest checks every TypeScript imputer against Python golden fixtures in CI
+(worst-case absolute difference across 1 h, 6 h, 24 h and 72 h gaps: `0` for forward
+fill, `1.4e-14` for linear, `4.5e-13` for cubic spline, `7.7e-11` for Kalman mean,
+`3.2e-12` for Kalman std, and `2.8e-14` for the learned MLP). See
+[docs/browser-demo.md](docs/browser-demo.md) for export pipeline and bundle details.
+
 ## Roadmap
 
 - **Day 2 (done, v0.2.0):** Kalman filter + Rauch-Tung-Striebel smoother
@@ -586,8 +610,11 @@ Training: best validation checkpoint at step 4,250 of 8,000 for PM2.5 and
 - **Day 3 (done, v0.3.0):** a masked-window MLP imputer in NumPy with
   hand-written backprop, trained self-supervised on 2010-2012 with the same
   kind of gap masking, scored on held-out 2013-2014.
-- **Day 4:** browser demo on Vercel: erase a chunk of a series and watch each
-  method fill it.
+- **Day 4 (done, v0.4.0):** interactive browser demo at
+  [ts-impute.vercel.app](https://ts-impute.vercel.app) with pure TypeScript
+  implementations of all five imputers (including the exported 239,784-parameter
+  MLP weights and 7-state seasonal Kalman/RTS smoother) verified against Python
+  in CI.
 
 ## Layout
 
@@ -604,6 +631,7 @@ src/ts_impute/
   benchmark.py  protocol + CLI, writes results/
 scripts/        spline overshoot, Kalman band-coverage, learned error analysis
 docs/           write-ups of measured experiments
+web/            Vite + TypeScript interactive browser demo + Vitest parity suite
 tests/          pytest suite (CI on Python 3.10 and 3.12)
 ```
 
