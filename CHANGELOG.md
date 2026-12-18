@@ -2,9 +2,24 @@
 
 All notable changes to this project. Versions follow semantic versioning.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-18
 
 ### Added
+- Interactive browser demo (`web/`, deployed at https://ts-impute.vercel.app):
+  pure TypeScript implementations of forward fill, linear interpolation,
+  natural cubic spline, 7-state seasonal Kalman/RTS smoother (with 95%
+  confidence band), and the trained 239,784-parameter masked-window MLP.
+  Click-and-drag directly on the chart to erase any gap on six clean
+  240 h held-out 2013–2014 TEMP and PM2.5 windows and compare live MAE/RMSE.
+- `scripts/export_demo_data.py`: exports held-out 2013–2014 windows,
+  2010–2012 fitted Kalman parameters, bit-exact base64 float32 MLP weights,
+  `results/heldout.csv` context, and Python golden parity fixtures.
+- `web/test/imputers.test.ts` (Vitest) and `tests/test_demo_export.py`
+  (pytest): verify Python-to-TypeScript parity across 1 h, 6 h, 24 h and
+  72 h gaps (worst-case diff <= 7.7e-11 for Kalman mean, <= 2.8e-14 for
+  the learned MLP) and run `web` typecheck, tests, and build in CI.
+- `docs/browser-demo.md`: export pipeline, weight sizes, and measured
+  Python-to-TypeScript parity table.
 - `docs/learned-imputer.md`: design of the learned imputer one choice at a
   time, derivation of the Brownian-bridge output scale, backward pass, and
   measured failure cases.
@@ -28,8 +43,6 @@ All notable changes to this project. Versions follow semantic versioning.
   statement is now qualified (exact inside a window, close on a long
   series because of edge windows).
 
-### Next
-- Day 4: browser demo on Vercel.
 
 ## [0.3.0] - 2026-12-17
 
