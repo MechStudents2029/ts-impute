@@ -1,0 +1,22 @@
+{
+  "name": "ts-impute-demo",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Interactive browser demo for ts-impute: erase any gap in held-out Beijing TEMP or PM2.5 sensor data and watch forward fill, linear, cubic spline, seasonal Kalman/RTS smoother, and the trained masked-window MLP fill it live in TypeScript.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Adam Rouzaqui",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11",
+    "vitest": "^3.0.4"
+  }
+}
